@@ -70,11 +70,14 @@ func TestEmployeeSessionVerification(t *testing.T) {
 
 	t.Run("confirmed by another engineer", func(t *testing.T) {
 		repo.now = session.StartsAt.Add(10 * time.Minute)
-		original := repo.supportSessions[104]
-		mismatched := original
+		original, err := repo.SupportSession(t.Context(), 104)
+		if err != nil || original == nil {
+			t.Fatalf("load confirmed session: %+v, %v", original, err)
+		}
+		mismatched := *original
 		mismatched.ConfirmedByEngineerID = "eng_2"
-		repo.supportSessions[104] = mismatched
-		defer func() { repo.supportSessions[104] = original }()
+		repo.supportSessions[original.ID] = mismatched
+		defer func() { repo.supportSessions[original.ID] = *original }()
 		assertResult(t, "UNCONFIRMED", "Сеанс еще не подтвержден", 0)
 	})
 	t.Run("closed", func(t *testing.T) {

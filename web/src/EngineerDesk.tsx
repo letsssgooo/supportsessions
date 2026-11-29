@@ -3,12 +3,13 @@ import { api, ApiError, errorMessage, type EngineerTickets } from './api'
 import { TicketList } from './TicketList'
 
 type Props = {
+  notice: string
   onOpen: (event: MouseEvent<HTMLAnchorElement>, number: string) => void
   onAssigned: (number: string) => void
   onUnauthorized: () => void
 }
 
-export function EngineerDesk({ onOpen, onAssigned, onUnauthorized }: Props) {
+export function EngineerDesk({ notice, onOpen, onAssigned, onUnauthorized }: Props) {
   const [tickets, setTickets] = useState<EngineerTickets | null>(null)
   const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
@@ -60,6 +61,7 @@ export function EngineerDesk({ onOpen, onAssigned, onUnauthorized }: Props) {
   return (
     <>
       <div className="page-heading"><h1>Очередь поддержки</h1></div>
+      {notice && <p role="status" className="message success"><span aria-hidden="true">✓</span> {notice}</p>}
       {takeError && <p className="message failure" role="alert">{takeError}</p>}
       {loading && <p className="state-card muted" role="status">Загрузка заявок...</p>}
       {loadError && (

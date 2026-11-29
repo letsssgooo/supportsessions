@@ -32,12 +32,16 @@ func TestSessionConfirmationUsesServerData(t *testing.T) {
 	const clientValues = `{"id":"999","confirmedByEngineerId":"user_2","startsAt":"2000-01-01T00:00:00Z","endsAt":"2000-01-01T01:00:00Z","confirmedAt":"2000-01-01T00:00:00Z"}`
 	response := perform(h, http.MethodPost, confirm, clientValues, alex)
 	assertStatus(t, response, http.StatusOK)
+	confirmed := decodeResponse[supportSession](t, response)
+	if confirmed.ID == "" || confirmed.ID == "999" {
+		t.Fatalf("confirmed session did not receive a server-generated ID: %+v", confirmed)
+	}
 	want := supportSession{
-		ID: "104", StartsAt: ticket.ProposedStart, EndsAt: ticket.ProposedEnd,
+		ID: confirmed.ID, StartsAt: ticket.ProposedStart, EndsAt: ticket.ProposedEnd,
 		ConfirmedAt: repo.now.UTC(), ConfirmedByEngineerID: "eng_1",
 	}
-	if got := decodeResponse[supportSession](t, response); got != want {
-		t.Fatalf("confirmed session = %+v, want %+v", got, want)
+	if confirmed != want {
+		t.Fatalf("confirmed session = %+v, want %+v", confirmed, want)
 	}
 
 	for _, card := range []struct {

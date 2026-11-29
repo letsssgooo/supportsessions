@@ -161,6 +161,11 @@ export function App() {
     openTicket(null, true)
   }
 
+  function sessionCancelled() {
+    setNotice('Сеанс отменен. Заявка возвращена в новые заявки.')
+    openTicket(null, true)
+  }
+
   async function createTicket(input: TicketInput) {
     if (creationRequest.current || profileRequest.current || profile?.role !== 'employee') return
     creationRequest.current = true
@@ -235,11 +240,12 @@ export function App() {
                 role={profile.role}
                 onUnauthorized={clearWorkspace}
                 onDeleted={ticketDeleted}
+                onCancelled={sessionCancelled}
               />
             )}
           </>
         ) : profile.role === 'engineer' ? (
-          <EngineerDesk key={profile.id} onOpen={navigate} onAssigned={openTicket} onUnauthorized={clearWorkspace} />
+          <EngineerDesk key={profile.id} notice={notice} onOpen={navigate} onAssigned={openTicket} onUnauthorized={clearWorkspace} />
         ) : (
           <>
             <div className="page-heading">

@@ -51,7 +51,7 @@ VALUES ('eng_2', 'Мария', 'engineer', 'ИТ-поддержка')`); err != 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if confirmed.ID != ticket.ID || !confirmed.Start.Equal(start) || !confirmed.End.Equal(end) ||
+	if confirmed.ID < 1 || confirmed.TicketID != ticket.ID || !confirmed.Start.Equal(start) || !confirmed.End.Equal(end) ||
 		!confirmed.ConfirmedAt.Equal(confirmedAt) || confirmed.ConfirmedByEngineerID != engineer.ID ||
 		confirmed.CancelledAt != nil || confirmed.CancelledByEngineerID != nil {
 		t.Fatalf("unexpected original confirmation: %+v", confirmed)
@@ -120,8 +120,8 @@ VALUES ('eng_2', 'Мария', 'engineer', 'ИТ-поддержка')`); err != 
 	if err != nil || repeated.CancelledAt == nil || !repeated.CancelledAt.Equal(firstCancellation) {
 		t.Fatalf("retry after deadline: got %+v, %v, want %v", repeated, err, firstCancellation)
 	}
-	if _, err := support.Confirm(ctx, engineer, ticket.Number()); !errors.Is(err, service.ErrSessionCancelled) {
-		t.Fatalf("reconfirm canceled session: got %v, want %v", err, service.ErrSessionCancelled)
+	if _, err := support.Confirm(ctx, engineer, ticket.Number()); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("confirm before reassigning the ticket: got %v, want %v", err, service.ErrForbidden)
 	}
 	saved, err := repo.SupportSession(ctx, ticket.ID)
 	if err != nil || saved == nil {
@@ -134,15 +134,50 @@ VALUES ('eng_2', 'Мария', 'engineer', 'ИТ-поддержка')`); err != 
 		t.Fatalf("persisted session changed unexpectedly: %+v", saved)
 	}
 	updated, err := repo.TicketByOwner(ctx, "user_1", ticket.ID)
-	if err != nil || updated.Status != service.TicketInProgress || updated.AssignedEngineerID == nil ||
-		*updated.AssignedEngineerID != engineer.ID {
-		t.Fatalf("cancel must preserve open ticket and assignee: got %+v, %v", updated, err)
+	if err != nil || updated.Status != service.TicketNew || updated.AssignedEngineerID != nil {
+		t.Fatalf("cancel must return the ticket to the queue without an assignee: got %+v, %v", updated, err)
+	}
+	queue, assigned, err = repo.EngineerTickets(ctx, engineer.ID)
+	if err != nil || !slices.ContainsFunc(queue, func(item service.Ticket) bool { return item.ID == ticket.ID }) ||
+		slices.ContainsFunc(assigned, func(item service.Ticket) bool { return item.ID == ticket.ID }) {
+		t.Fatalf("ticket %s was not moved back into the queue: %+v, %+v, %v", ticket.Number(), queue, assigned, err)
 	}
 	for _, clock := range []*service.Support{during, lateSupport} {
 		card, err := clock.EmployeeDetail(ctx, owner, updated)
 		if err != nil || card.Result == nil || card.Result.Status != service.SessionCancelled {
 			t.Fatalf("cancellation must take priority during and after the interval: got %+v, %v", card, err)
 		}
+	}
+
+	nextEngineer := service.User{ID: "eng_1", Role: service.RoleEngineer}
+	if nextEngineer.ID == engineer.ID {
+		nextEngineer.ID = "eng_2"
+	}
+	if err := during.Take(ctx, nextEngineer, ticket.Number()); err != nil {
+		t.Fatalf("take requeued ticket: %v", err)
+	}
+	nextConfirmation, err := during.Confirm(ctx, nextEngineer, ticket.Number())
+	if err != nil || nextConfirmation.ID == confirmed.ID || nextConfirmation.ConfirmedByEngineerID != nextEngineer.ID ||
+		nextConfirmation.CancelledAt != nil {
+		t.Fatalf("confirm new session after reassignment: got %+v, %v", nextConfirmation, err)
+	}
+	if _, err := lateSupport.Cancel(ctx, engineer, ticket.Number(), confirmed.ID); err != nil {
+		t.Fatalf("retry old cancellation after reassignment: %v", err)
+	}
+	updated, err = repo.TicketByOwner(ctx, owner.ID, ticket.ID)
+	if err != nil || updated.Status != service.TicketInProgress || updated.AssignedEngineerID == nil ||
+		*updated.AssignedEngineerID != nextEngineer.ID {
+		t.Fatalf("an old cancellation changed the new assignment: got %+v, %v", updated, err)
+	}
+	card, err := during.EmployeeDetail(ctx, owner, updated)
+	if err != nil || card.Result == nil || card.Result.Status != service.SessionConfirmed ||
+		card.Session == nil || card.Session.ID != nextConfirmation.ID {
+		t.Fatalf("employee check after another confirmation: got %+v, %v", card, err)
+	}
+	var total, active int
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE cancelled_at IS NULL)
+FROM support_sessions WHERE ticket_id = $1`, ticket.ID).Scan(&total, &active); err != nil || total != 2 || active != 1 {
+		t.Fatalf("expected one cancelled and one active session, got %d total and %d active, %v", total, active, err)
 	}
 }
 

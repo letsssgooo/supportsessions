@@ -76,16 +76,17 @@ WHERE t.assigned_engineer_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`
 	return ticket, nil
 }
 
-const sessionColumns = `ticket_id, starts_at, ends_at, confirmed_at, confirmed_by_engineer_id,
+const sessionColumns = `id, ticket_id, starts_at, ends_at, confirmed_at, confirmed_by_engineer_id,
        cancelled_at, cancelled_by_engineer_id`
 
 const sessionByTicket = `SELECT ` + sessionColumns + ` FROM support_sessions WHERE ticket_id = $1`
+const latestSessionByTicket = sessionByTicket + ` ORDER BY id DESC LIMIT 1`
 
 func (r *Repository) SupportSession(ctx context.Context, ticketID int64) (*service.SupportSession, error) {
-	return scanSupportSession(r.pool.QueryRow(ctx, sessionByTicket, ticketID))
+	return scanSupportSession(r.pool.QueryRow(ctx, latestSessionByTicket, ticketID))
 }
 
-func (r *Repository) WithLockedSession(ctx context.Context, ticketID int64, update func(service.Ticket, *service.SupportSession, service.SessionWriter) (service.SupportSession, error)) (service.SupportSession, error) {
+func (r *Repository) WithLockedSession(ctx context.Context, ticketID, sessionID int64, update func(service.Ticket, *service.SupportSession, service.SessionWriter) (service.SupportSession, error)) (service.SupportSession, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return service.SupportSession{}, fmt.Errorf("begin session transaction: %w", err)
@@ -104,7 +105,13 @@ WHERE t.id = $1 AND t.deleted_at IS NULL FOR UPDATE OF t`
 	}
 
 	// The ticket lock serializes writers even before the confirmed session exists.
-	session, err := scanSupportSession(tx.QueryRow(ctx, sessionByTicket+` FOR UPDATE`, ticketID))
+	var row pgx.Row
+	if sessionID == 0 {
+		row = tx.QueryRow(ctx, latestSessionByTicket+` FOR UPDATE`, ticketID)
+	} else {
+		row = tx.QueryRow(ctx, sessionByTicket+` AND id = $2 FOR UPDATE`, ticketID, sessionID)
+	}
+	session, err := scanSupportSession(row)
 	if err != nil {
 		return service.SupportSession{}, err
 	}
@@ -134,14 +141,26 @@ RETURNING ` + sessionColumns
 }
 
 func (w sessionWriter) Cancel(id int64, at time.Time, engineerID string) (service.SupportSession, error) {
-	if id != w.ticketID {
+	const query = `UPDATE support_sessions
+SET cancelled_at = $3, cancelled_by_engineer_id = $4
+WHERE ticket_id = $1 AND id = $2 AND cancelled_at IS NULL
+RETURNING ` + sessionColumns
+	session, err := scanSession(w.tx.QueryRow(w.ctx, query, w.ticketID, id, at, engineerID))
+	if err != nil {
+		return service.SupportSession{}, err
+	}
+
+	const requeue = `UPDATE tickets
+SET status = 'NEW', assigned_engineer_id = NULL
+WHERE id = $1 AND assigned_engineer_id = $2 AND status <> 'CLOSED' AND deleted_at IS NULL`
+	result, err := w.tx.Exec(w.ctx, requeue, w.ticketID, engineerID)
+	if err != nil {
+		return service.SupportSession{}, fmt.Errorf("requeue cancelled ticket: %w", err)
+	}
+	if result.RowsAffected() != 1 {
 		return service.SupportSession{}, service.ErrForbidden
 	}
-	const query = `UPDATE support_sessions
-SET cancelled_at = $2, cancelled_by_engineer_id = $3
-WHERE ticket_id = $1 AND cancelled_at IS NULL
-RETURNING ` + sessionColumns
-	return scanSession(w.tx.QueryRow(w.ctx, query, id, at, engineerID))
+	return session, nil
 }
 
 func scanSupportSession(row pgx.Row) (*service.SupportSession, error) {
@@ -157,12 +176,11 @@ func scanSupportSession(row pgx.Row) (*service.SupportSession, error) {
 
 func scanSession(row pgx.Row) (service.SupportSession, error) {
 	var session service.SupportSession
-	if err := row.Scan(&session.TicketID, &session.Start, &session.End,
+	if err := row.Scan(&session.ID, &session.TicketID, &session.Start, &session.End,
 		&session.ConfirmedAt, &session.ConfirmedByEngineerID, &session.CancelledAt,
 		&session.CancelledByEngineerID); err != nil {
 		return service.SupportSession{}, fmt.Errorf("read support session: %w", err)
 	}
-	session.ID = session.TicketID
 	session.Start = session.Start.UTC()
 	session.End = session.End.UTC()
 	session.ConfirmedAt = session.ConfirmedAt.UTC()

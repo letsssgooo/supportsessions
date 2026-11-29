@@ -205,6 +205,7 @@ type memoryRepository struct {
 	tickets         []service.Ticket
 	deletedTickets  map[int64]bool
 	supportSessions map[int64]service.SupportSession
+	nextSessionID   int64
 	now             time.Time
 }
 

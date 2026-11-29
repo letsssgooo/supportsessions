@@ -26,7 +26,7 @@ func TestConfirmSession(t *testing.T) {
 		{name: "exactly at the end", now: end, wantErr: ErrSessionExpired},
 		{name: "after the end", now: end.Add(time.Minute), wantErr: ErrSessionExpired},
 		{name: "closed ticket", now: start, closed: true, wantErr: ErrTicketClosed},
-		{name: "cancelled session", now: start, session: cancelled, wantErr: ErrSessionCancelled},
+		{name: "new confirmation after cancellation", now: start, session: cancelled},
 		{name: "another engineer's confirmation", now: start, session: otherConfirmation, wantErr: ErrForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +54,7 @@ func TestConfirmSession(t *testing.T) {
 				}
 				return
 			}
-			if got.ID != ticket.ID || got.TicketID != ticket.ID || !got.Start.Equal(start) || !got.End.Equal(end) ||
+			if got.ID != 901 || got.TicketID != ticket.ID || !got.Start.Equal(start) || !got.End.Equal(end) ||
 				!got.ConfirmedAt.Equal(tc.now) || got.ConfirmedByEngineerID != engineer.ID || repo.writes != 1 {
 				t.Fatalf("unexpected confirmation: %#v, writes: %d", got, repo.writes)
 			}
@@ -80,7 +80,7 @@ func TestCancelSession(t *testing.T) {
 		{name: "exactly at the end", now: end, wantErr: ErrSessionExpired},
 		{name: "after the end", now: end.Add(time.Minute), wantErr: ErrSessionExpired},
 		{name: "closed ticket", now: start, status: TicketClosed, wantErr: ErrTicketClosed},
-		{name: "unconfirmed session", now: start, unconfirmed: true, wantErr: ErrSessionUnconfirmed},
+		{name: "no matching session", now: start, unconfirmed: true, wantErr: ErrForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := TicketInProgress
@@ -170,14 +170,18 @@ type lockedSupportFixture struct {
 	writes  int
 }
 
-func (f *lockedSupportFixture) WithLockedSession(_ context.Context, _ int64, update func(Ticket, *SupportSession, SessionWriter) (SupportSession, error)) (SupportSession, error) {
+func (f *lockedSupportFixture) WithLockedSession(_ context.Context, _, sessionID int64, update func(Ticket, *SupportSession, SessionWriter) (SupportSession, error)) (SupportSession, error) {
 	f.locked = true
 	defer func() { f.locked = false }()
+	if sessionID != 0 && f.session != nil && f.session.ID != sessionID {
+		return update(f.ticket, nil, f)
+	}
 	return update(f.ticket, f.session, f)
 }
 
 func (f *lockedSupportFixture) Confirm(session SupportSession) (SupportSession, error) {
 	f.writes++
+	session.ID = 901
 	f.session = &session
 	return session, nil
 }

@@ -40,7 +40,7 @@ function ActionDialog({ action, ticketNumber, failure, pending, onClose, onConfi
   const labels = dialogLabels[action]
   const description = action === 'delete'
     ? `Заявка ${ticketNumber} станет недоступна вам и инженеру.`
-    : 'Сотрудник увидит, что сеанс отменен. Заявка останется в работе у вас.'
+    : 'Сотрудник увидит, что сеанс отменен. Заявка вернется в новые заявки.'
   useEffect(() => {
     const element = dialog.current
     element?.showModal()
@@ -82,11 +82,12 @@ function ActionDialog({ action, ticketNumber, failure, pending, onClose, onConfi
 
 type Action = 'check' | 'confirm' | 'cancel' | 'delete'
 
-export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted }: {
+export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted, onCancelled }: {
   initialTicket: Ticket
   role: User['role']
   onUnauthorized: () => void
   onDeleted: (number: string) => void
+  onCancelled: () => void
 }) {
   const [ticket, setTicket] = useState(initialTicket)
   const [pending, setPending] = useState<Action | null>(null)
@@ -97,8 +98,7 @@ export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted }: {
   const engineer = role === 'engineer'
   const session = ticket.session
   const hasLiveResult = ticket.sessionResult?.status === 'CONFIRMED' || ticket.sessionResult?.status === 'UPCOMING'
-  let deadline = ticket.sessionResult?.expiresAt ?? null
-  if (engineer) deadline = session?.cancelledAt ? null : ticket.actionDeadline ?? null
+  const deadline = (engineer ? ticket.actionDeadline : ticket.sessionResult?.expiresAt) ?? null
   const expired = useDeadline(deadline)
   const canCancel = ticket.canCancel && !expired
   const canConfirm = ticket.canConfirm && !expired
@@ -132,15 +132,9 @@ export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted }: {
           const session = await api.confirmSession(ticket.ticketNumber, signal)
           if (!signal.aborted) setTicket((current) => ({ ...current, session, canConfirm: false, canCancel: true }))
         } else if (session) {
-          const cancelled = await api.cancelSession(ticket.ticketNumber, session.id, signal)
-          if (!signal.aborted) {
-            const cancelledSession = {
-              ...session,
-              cancelledAt: cancelled.cancelledAt,
-              cancelledByEngineerId: cancelled.cancelledByEngineerId,
-            }
-            setTicket((current) => ({ ...current, session: cancelledSession, canConfirm: false, canCancel: false }))
-          }
+          await api.cancelSession(ticket.ticketNumber, session.id, signal)
+          if (!signal.aborted) onCancelled()
+          return
         }
       } catch (error) {
         if (signal.aborted) return

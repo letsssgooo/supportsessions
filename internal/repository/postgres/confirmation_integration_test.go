@@ -77,7 +77,7 @@ func TestSupportSessionConfirmationPostgres(t *testing.T) {
 		return
 	}
 	offset := original.ConfirmedAt.Sub(start)
-	if original.ID != ticket.ID || original.TicketID != ticket.ID ||
+	if original.ID < 1 || original.TicketID != ticket.ID ||
 		!original.Start.Equal(start) || !original.End.Equal(end) ||
 		original.ConfirmedByEngineerID != author.ID || original.CancelledAt != nil || original.CancelledByEngineerID != nil ||
 		offset < time.Minute || offset > parallelCount*time.Minute || offset%time.Minute != 0 {

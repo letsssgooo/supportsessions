@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func TestSessionCancellationFlow(t *testing.T) {
 	}
 	assertStatus(t, perform(h, http.MethodPost, engineer+"/take", "", alex), http.StatusNoContent)
 	assertStatus(t, perform(h, http.MethodGet, engineer, "", irina), http.StatusForbidden)
-	assertStatus(t, perform(h, http.MethodPost, ticket+"/sessions/104/cancel", "", alex), http.StatusConflict)
+	assertStatus(t, perform(h, http.MethodPost, ticket+"/sessions/104/cancel", "", alex), http.StatusForbidden)
 	confirmation := perform(h, http.MethodPost, confirm, "", alex)
 	assertStatus(t, confirmation, http.StatusOK)
 	session := decodeResponse[supportSession](t, confirmation)
@@ -83,6 +84,15 @@ func TestSessionCancellationFlow(t *testing.T) {
 	if result.Status != "CANCELLED" || result.CancelledByEngineerID == nil || *result.CancelledByEngineerID != "eng_1" || result.CancelledAt == nil || !result.CancelledAt.Equal(when) {
 		t.Fatalf("cancellation response = %+v", result)
 	}
+	assertStatus(t, perform(h, http.MethodGet, engineer, "", alex), http.StatusForbidden)
+	assertStatus(t, perform(h, http.MethodPost, confirm, "", alex), http.StatusForbidden)
+	requeued := perform(h, http.MethodGet, "/api/engineer/tickets", "", alex)
+	assertStatus(t, requeued, http.StatusOK)
+	list := decodeResponse[engineerTicketsResponse](t, requeued)
+	isRequeued := func(ticket ticketSummary) bool { return ticket.TicketNumber == "HD-104" }
+	if !slices.ContainsFunc(list.Queue, isRequeued) || slices.ContainsFunc(list.Assigned, isRequeued) {
+		t.Fatalf("canceled ticket did not move to the new queue: %+v", list)
+	}
 
 	repo.now = session.EndsAt
 	repeat := perform(h, http.MethodPost, cancel, "", alex)
@@ -90,17 +100,75 @@ func TestSessionCancellationFlow(t *testing.T) {
 	if repeat.Body.String() != first.Body.String() {
 		t.Fatalf("repeated cancellation changed result: %s", repeat.Body.String())
 	}
-	assertStatus(t, perform(h, http.MethodPost, confirm, "", alex), http.StatusConflict)
 	after := perform(h, http.MethodGet, check, "", anna)
 	assertStatus(t, after, http.StatusOK)
-	cancelled := decodeResponse[sessionResultResponse](t, after)
-	if cancelled.Status != "CANCELLED" || cancelled.Message != "Сеанс отменен" {
+	cancelled := decodeResponse[sessionCheckResponse](t, after)
+	if cancelled.Status != service.SessionCancelled || cancelled.Message != "Сеанс отменен" ||
+		cancelled.TicketStatus != service.TicketNew || cancelled.AssignedEngineerName != nil {
 		t.Fatalf("cancelled session result = %+v", cancelled)
 	}
 	employee := perform(h, http.MethodGet, ticket, "", anna)
 	assertStatus(t, employee, http.StatusOK)
-	if got := decodeResponse[ticketDetail](t, employee); got.Status != "IN_PROGRESS" || got.AssignedEngineerName == nil || *got.AssignedEngineerName != "Алексей" || got.SessionResult == nil || *got.SessionResult != cancelled {
+	if got := decodeResponse[ticketDetail](t, employee); got.Status != service.TicketNew || got.AssignedEngineerName != nil ||
+		got.SessionResult == nil || *got.SessionResult != cancelled.sessionResultResponse ||
+		got.Session == nil || got.Session.ID != session.ID || !got.Session.ConfirmedAt.Equal(session.ConfirmedAt) ||
+		got.Session.CancelledAt == nil || !got.Session.CancelledAt.Equal(when) {
 		t.Fatalf("employee card after cancel = %+v", got)
+	}
+}
+
+func TestCancelledSessionDoesNotAffectNextAssignment(t *testing.T) {
+	const irinaProfileID = "user_2"
+	h, repo := newTestHandler(true, false)
+	anna := switchProfile(t, h, "user_1", nil)
+	alex := switchProfile(t, h, "eng_1", nil)
+	repo.users[irinaProfileID] = service.User{ID: irinaProfileID, Name: "Ирина", Role: service.RoleEngineer}
+	irina := switchProfile(t, h, irinaProfileID, nil)
+	const (
+		ticket   = "/api/tickets/HD-104"
+		engineer = "/api/engineer/tickets/HD-104"
+		confirm  = ticket + "/session/confirm"
+	)
+	assertStatus(t, perform(h, http.MethodPost, "/api/tickets", validTicket, anna), http.StatusCreated)
+	assertStatus(t, perform(h, http.MethodPost, engineer+"/take", "", alex), http.StatusNoContent)
+	firstConfirmation := perform(h, http.MethodPost, confirm, "", alex)
+	assertStatus(t, firstConfirmation, http.StatusOK)
+	firstSession := decodeResponse[supportSession](t, firstConfirmation)
+	oldCancel := ticket + "/sessions/" + firstSession.ID + "/cancel"
+	firstCancel := perform(h, http.MethodPost, oldCancel, "", alex)
+	assertStatus(t, firstCancel, http.StatusOK)
+
+	assertStatus(t, perform(h, http.MethodPost, engineer+"/take", "", irina), http.StatusNoContent)
+	assertStatus(t, perform(h, http.MethodPost, oldCancel, "", irina), http.StatusForbidden)
+	oldRetry := perform(h, http.MethodPost, oldCancel, "", alex)
+	assertStatus(t, oldRetry, http.StatusOK)
+	if oldRetry.Body.String() != firstCancel.Body.String() {
+		t.Fatalf("retry after reassignment changed the old cancellation: %s", oldRetry.Body.String())
+	}
+	assigned := perform(h, http.MethodGet, engineer, "", irina)
+	assertStatus(t, assigned, http.StatusOK)
+	if got := decodeResponse[ticketDetail](t, assigned); got.Status != service.TicketInProgress || !got.CanConfirm || got.CanCancel {
+		t.Fatalf("new assignment cannot confirm a fresh session: %+v", got)
+	}
+
+	repo.now = firstSession.StartsAt
+	newConfirmation := perform(h, http.MethodPost, confirm, "", irina)
+	assertStatus(t, newConfirmation, http.StatusOK)
+	newSession := decodeResponse[supportSession](t, newConfirmation)
+	if newSession.ID == "" || newSession.ID == firstSession.ID || newSession.ConfirmedByEngineerID != irinaProfileID ||
+		newSession.CancelledAt != nil || !newSession.StartsAt.Equal(firstSession.StartsAt) || !newSession.EndsAt.Equal(firstSession.EndsAt) {
+		t.Fatalf("second confirmation did not create a fresh session: %+v", newSession)
+	}
+	oldRetry = perform(h, http.MethodPost, oldCancel, "", alex)
+	assertStatus(t, oldRetry, http.StatusOK)
+	if oldRetry.Body.String() != firstCancel.Body.String() {
+		t.Fatalf("retry after confirmation changed the old cancellation: %s", oldRetry.Body.String())
+	}
+	verified := perform(h, http.MethodGet, ticket+"/session/check", "", anna)
+	assertStatus(t, verified, http.StatusOK)
+	if got := decodeResponse[sessionCheckResponse](t, verified); got.Status != service.SessionConfirmed ||
+		got.TicketStatus != service.TicketInProgress || got.Session == nil || *got.Session != newSession {
+		t.Fatalf("retry on old session affected new confirmation: %+v", got)
 	}
 }
 
@@ -118,6 +186,11 @@ func TestCancelExpiredSession(t *testing.T) {
 	assertStatus(t, rejected, http.StatusConflict)
 	if got := decodeResponse[errorResponse](t, rejected); got.Message == "" {
 		t.Fatal("conflict must explain why cancellation was rejected")
+	}
+	card := perform(h, http.MethodGet, "/api/engineer/tickets/HD-104", "", alex)
+	assertStatus(t, card, http.StatusOK)
+	if got := decodeResponse[ticketDetail](t, card); got.Status != service.TicketInProgress || got.Session == nil || got.Session.CancelledAt != nil {
+		t.Fatalf("expired cancellation changed the ticket or session: %+v", got)
 	}
 }
 
@@ -164,17 +237,27 @@ func (m *memoryRepository) TicketByEngineer(_ context.Context, engineerID string
 }
 
 func (m *memoryRepository) SupportSession(_ context.Context, ticketID int64) (*service.SupportSession, error) {
-	session, ok := m.supportSessions[ticketID]
-	if !ok {
+	var latest service.SupportSession
+	for _, session := range m.supportSessions {
+		if session.TicketID == ticketID && session.ID > latest.ID {
+			latest = session
+		}
+	}
+	if latest.ID == 0 {
 		return nil, nil
 	}
-	return &session, nil
+	return &latest, nil
 }
 
-func (m *memoryRepository) WithLockedSession(ctx context.Context, ticketID int64, update func(service.Ticket, *service.SupportSession, service.SessionWriter) (service.SupportSession, error)) (service.SupportSession, error) {
+func (m *memoryRepository) WithLockedSession(ctx context.Context, ticketID, sessionID int64, update func(service.Ticket, *service.SupportSession, service.SessionWriter) (service.SupportSession, error)) (service.SupportSession, error) {
 	for _, ticket := range m.tickets {
 		if ticket.ID == ticketID && !m.deletedTickets[ticketID] {
-			session, _ := m.SupportSession(ctx, ticketID)
+			var session *service.SupportSession
+			if sessionID == 0 {
+				session, _ = m.SupportSession(ctx, ticketID)
+			} else if found, ok := m.supportSessions[sessionID]; ok && found.TicketID == ticketID {
+				session = &found
+			}
 			return update(ticket, session, m)
 		}
 	}
@@ -182,16 +265,25 @@ func (m *memoryRepository) WithLockedSession(ctx context.Context, ticketID int64
 }
 
 func (m *memoryRepository) Confirm(session service.SupportSession) (service.SupportSession, error) {
-	m.supportSessions[session.TicketID] = session
+	m.nextSessionID++
+	session.ID = m.nextSessionID
+	m.supportSessions[session.ID] = session
 	return session, nil
 }
 
 func (m *memoryRepository) Cancel(id int64, at time.Time, engineerID string) (service.SupportSession, error) {
-	for ticketID, session := range m.supportSessions {
-		if session.ID == id {
+	session, ok := m.supportSessions[id]
+	if !ok || session.CancelledAt != nil {
+		return service.SupportSession{}, service.ErrNotFound
+	}
+	for i, ticket := range m.tickets {
+		if ticket.ID == session.TicketID && !m.deletedTickets[ticket.ID] {
 			session.CancelledAt = &at
 			session.CancelledByEngineerID = &engineerID
-			m.supportSessions[ticketID] = session
+			m.supportSessions[id] = session
+			m.tickets[i].Status = service.TicketNew
+			m.tickets[i].AssignedEngineerID = nil
+			m.tickets[i].AssignedEngineerName = nil
 			return session, nil
 		}
 	}

@@ -64,7 +64,7 @@ type SupportRepository interface {
 	TakeTicket(ctx context.Context, ticketID int64, engineerID string) error
 	TicketByEngineer(ctx context.Context, engineerID string, ticketID int64) (Ticket, error)
 	SupportSession(ctx context.Context, ticketID int64) (*SupportSession, error)
-	WithLockedSession(ctx context.Context, ticketID int64, update func(Ticket, *SupportSession, SessionWriter) (SupportSession, error)) (SupportSession, error)
+	WithLockedSession(ctx context.Context, ticketID, sessionID int64, update func(Ticket, *SupportSession, SessionWriter) (SupportSession, error)) (SupportSession, error)
 }
 
 type Support struct {
@@ -104,13 +104,19 @@ func (s *Support) EngineerDetail(ctx context.Context, user User, number string) 
 	if err != nil {
 		return SupportTicket{}, err
 	}
+	if session != nil && session.CancelledAt != nil {
+		session = nil
+	}
+	if session != nil && session.ConfirmedByEngineerID != user.ID {
+		return SupportTicket{}, ErrForbidden
+	}
 	now := s.now()
 	open := ticket.Status != TicketClosed
 	detail := SupportTicket{
 		Ticket:     ticket,
 		Session:    session,
 		CanConfirm: open && session == nil && now.Before(ticket.ProposedEnd),
-		CanCancel:  open && session != nil && session.CancelledAt == nil && now.Before(session.End),
+		CanCancel:  open && session != nil && now.Before(session.End),
 	}
 	if detail.CanConfirm {
 		detail.ActionExpiresIn = ticket.ProposedEnd.Sub(now)
@@ -141,17 +147,14 @@ func (s *Support) Confirm(ctx context.Context, user User, number string) (Suppor
 	if err != nil {
 		return SupportSession{}, err
 	}
-	session, err := s.repo.WithLockedSession(ctx, id, func(ticket Ticket, session *SupportSession, writer SessionWriter) (SupportSession, error) {
+	session, err := s.repo.WithLockedSession(ctx, id, 0, func(ticket Ticket, session *SupportSession, writer SessionWriter) (SupportSession, error) {
 		if !assignedTo(ticket, user.ID) {
 			return SupportSession{}, ErrForbidden
 		}
 		if ticket.Status == TicketClosed {
 			return SupportSession{}, ErrTicketClosed
 		}
-		if session != nil {
-			if session.CancelledAt != nil {
-				return SupportSession{}, ErrSessionCancelled
-			}
+		if session != nil && session.CancelledAt == nil {
 			if session.ConfirmedByEngineerID != user.ID {
 				return SupportSession{}, ErrForbidden
 			}
@@ -162,7 +165,7 @@ func (s *Support) Confirm(ctx context.Context, user User, number string) (Suppor
 			return SupportSession{}, ErrSessionExpired
 		}
 		return writer.Confirm(SupportSession{
-			ID: id, TicketID: id, Start: ticket.ProposedStart, End: ticket.ProposedEnd,
+			TicketID: id, Start: ticket.ProposedStart, End: ticket.ProposedEnd,
 			ConfirmedAt: now, ConfirmedByEngineerID: user.ID,
 		})
 	})
@@ -174,22 +177,24 @@ func (s *Support) Cancel(ctx context.Context, user User, number string, sessionI
 	if err != nil {
 		return SupportSession{}, err
 	}
-	session, err := s.repo.WithLockedSession(ctx, id, func(ticket Ticket, session *SupportSession, writer SessionWriter) (SupportSession, error) {
-		// A support session uses the ticket's primary key and can only belong to that ticket.
-		if !assignedTo(ticket, user.ID) || sessionID != ticket.ID {
+	if sessionID < 1 {
+		return SupportSession{}, ErrForbidden
+	}
+	session, err := s.repo.WithLockedSession(ctx, id, sessionID, func(ticket Ticket, session *SupportSession, writer SessionWriter) (SupportSession, error) {
+		if session == nil {
 			return SupportSession{}, ErrForbidden
 		}
-		if session != nil && session.CancelledAt != nil {
+		if session.CancelledAt != nil {
 			if session.CancelledByEngineerID != nil && *session.CancelledByEngineerID == user.ID {
 				return *session, nil
 			}
-			return SupportSession{}, ErrSessionCancelled
+			return SupportSession{}, ErrForbidden
+		}
+		if !assignedTo(ticket, user.ID) {
+			return SupportSession{}, ErrForbidden
 		}
 		if ticket.Status == TicketClosed {
 			return SupportSession{}, ErrTicketClosed
-		}
-		if session == nil {
-			return SupportSession{}, ErrSessionUnconfirmed
 		}
 		now := s.now().UTC()
 		if !now.Before(session.End) {
