@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!migrations/
+!web/
+web/node_modules/
+web/dist/
+**/.env
+**/.env.*
+**/.npmrc
