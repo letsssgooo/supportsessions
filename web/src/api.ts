@@ -47,6 +47,7 @@ export type Ticket = TicketSummary & {
   sessionResult: SessionResult | null
   canConfirm: boolean
   canCancel: boolean
+  canComplete: boolean
   actionDeadline?: number
 }
 
@@ -154,6 +155,9 @@ export const api = {
     request<SupportSession>(`${ticketURL(number)}/session/confirm`, { method: 'POST', signal }),
   cancelSession: (number: string, sessionID: string, signal: AbortSignal) =>
     request<Cancellation>(`${ticketURL(number)}/sessions/${encodeURIComponent(sessionID)}/cancel`, { method: 'POST', signal }),
+  completeSession: async (number: string, sessionID: string, signal: AbortSignal) => {
+    await send(`${ticketURL(number)}/sessions/${encodeURIComponent(sessionID)}/complete`, { method: 'POST', signal })
+  },
   checkSession: async (number: string, signal: AbortSignal) => {
     const { ticketStatus, assignedEngineerName, session, ...result } = await request<SessionCheckResponse>(
       `${ticketURL(number)}/session/check`, { signal },

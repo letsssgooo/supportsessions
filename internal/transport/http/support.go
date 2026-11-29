@@ -57,10 +57,9 @@ func (h handler) checkSession(w http.ResponseWriter, r *http.Request, user servi
 }
 
 func (h handler) cancelSession(w http.ResponseWriter, r *http.Request, user service.User) {
-	value := r.PathValue("sessionId")
-	id, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || id < 1 || strconv.FormatInt(id, 10) != value {
-		writeServiceError(w, r, service.ErrForbidden)
+	id, err := parseSessionID(r.PathValue("sessionId"))
+	if err != nil {
+		writeServiceError(w, r, err)
 		return
 	}
 	session, err := h.support.Cancel(r.Context(), user, r.PathValue("ticketNumber"), id)
@@ -71,4 +70,25 @@ func (h handler) cancelSession(w http.ResponseWriter, r *http.Request, user serv
 	writeJSON(w, http.StatusOK, cancelSessionResponse{
 		Status: service.SessionCancelled, CancelledAt: session.CancelledAt, CancelledByEngineerID: session.CancelledByEngineerID,
 	})
+}
+
+func (h handler) completeSession(w http.ResponseWriter, r *http.Request, user service.User) {
+	id, err := parseSessionID(r.PathValue("sessionId"))
+	if err != nil {
+		writeServiceError(w, r, err)
+		return
+	}
+	if err := h.support.Complete(r.Context(), user, r.PathValue("ticketNumber"), id); err != nil {
+		writeServiceError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func parseSessionID(value string) (int64, error) {
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != value {
+		return 0, service.ErrForbidden
+	}
+	return id, nil
 }

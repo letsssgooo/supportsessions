@@ -258,10 +258,26 @@ func (m *memoryRepository) WithLockedSession(ctx context.Context, ticketID, sess
 			} else if found, ok := m.supportSessions[sessionID]; ok && found.TicketID == ticketID {
 				session = &found
 			}
-			return update(ticket, session, m)
+			return update(ticket, session, memorySessionWriter{memoryRepository: m, ticketID: ticketID})
 		}
 	}
 	return service.SupportSession{}, service.ErrNotFound
+}
+
+type memorySessionWriter struct {
+	*memoryRepository
+	ticketID int64
+}
+
+func (w memorySessionWriter) Complete(engineerID string) error {
+	for i, ticket := range w.tickets {
+		if ticket.ID == w.ticketID && !w.deletedTickets[ticket.ID] && ticket.Status == service.TicketInProgress &&
+			ticket.AssignedEngineerID != nil && *ticket.AssignedEngineerID == engineerID {
+			w.tickets[i].Status = service.TicketClosed
+			return nil
+		}
+	}
+	return service.ErrForbidden
 }
 
 func (m *memoryRepository) Confirm(session service.SupportSession) (service.SupportSession, error) {

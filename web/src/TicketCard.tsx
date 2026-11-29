@@ -80,7 +80,7 @@ function ActionDialog({ action, ticketNumber, failure, pending, onClose, onConfi
   )
 }
 
-type Action = 'check' | 'confirm' | 'cancel' | 'delete'
+type Action = 'check' | 'confirm' | 'cancel' | 'complete' | 'delete'
 
 export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted, onCancelled }: {
   initialTicket: Ticket
@@ -102,6 +102,7 @@ export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted, onC
   const expired = useDeadline(deadline)
   const canCancel = ticket.canCancel && !expired
   const canConfirm = ticket.canConfirm && !expired
+  const canComplete = engineer && ticket.canComplete && session !== null
 
   useEffect(() => () => request.current?.abort(), [])
 
@@ -110,6 +111,7 @@ export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted, onC
     if ((action === 'confirm' || action === 'cancel') && deadline !== null && performance.now() >= deadline) return
     if (action === 'confirm' && !canConfirm) return
     if (action === 'cancel' && (!canCancel || !session)) return
+    if (action === 'complete' && !canComplete) return
     if (action === 'delete' && engineer) return
 
     const controller = new AbortController()
@@ -130,8 +132,18 @@ export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted, onC
           if (!signal.aborted) setTicket((current) => ({ ...current, ...verification }))
         } else if (action === 'confirm') {
           const session = await api.confirmSession(ticket.ticketNumber, signal)
-          if (!signal.aborted) setTicket((current) => ({ ...current, session, canConfirm: false, canCancel: true }))
-        } else if (session) {
+          if (!signal.aborted) setTicket((current) => ({ ...current, session, canConfirm: false, canCancel: true, canComplete: true }))
+        } else if (action === 'complete' && session) {
+          await api.completeSession(ticket.ticketNumber, session.id, signal)
+          if (!signal.aborted) setTicket((current) => ({
+            ...current,
+            status: 'CLOSED',
+            canConfirm: false,
+            canCancel: false,
+            canComplete: false,
+            actionDeadline: undefined,
+          }))
+        } else if (action === 'cancel' && session) {
           await api.cancelSession(ticket.ticketNumber, session.id, signal)
           if (!signal.aborted) onCancelled()
           return
@@ -223,6 +235,11 @@ export function TicketCard({ initialTicket, role, onUnauthorized, onDeleted, onC
             {canConfirm && (
               <button type="button" className="button primary" disabled={pending !== null} onClick={() => void run('confirm')}>
                 {pending === 'confirm' ? 'Подтверждение...' : 'Подтвердить время'}
+              </button>
+            )}
+            {canComplete && (
+              <button type="button" className="button primary" disabled={pending !== null} onClick={() => void run('complete')}>
+                {pending === 'complete' ? 'Завершение...' : 'Завершить сеанс'}
               </button>
             )}
             {canCancel && (

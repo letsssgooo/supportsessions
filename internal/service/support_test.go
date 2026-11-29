@@ -118,6 +118,31 @@ func TestCancelSession(t *testing.T) {
 	}
 }
 
+func TestCompleteSession(t *testing.T) {
+	engineer := User{ID: "eng_1", Role: RoleEngineer}
+	confirmed := SupportSession{ID: 203, TicketID: 104, ConfirmedByEngineerID: engineer.ID}
+	saved := confirmed
+	repo := &lockedSupportFixture{
+		ticket:  Ticket{ID: 104, Status: TicketInProgress, AssignedEngineerID: &engineer.ID},
+		session: &confirmed,
+	}
+	support := NewSupport(repo, func() time.Time {
+		t.Fatal("completion must be independent of the agreed interval")
+		return time.Time{}
+	})
+	if err := support.Complete(t.Context(), engineer, "HD-104", 204); !errors.Is(err, ErrForbidden) || repo.writes != 0 {
+		t.Fatalf("complete a different session: error %v, writes %d", err, repo.writes)
+	}
+	for range 2 {
+		if err := support.Complete(t.Context(), engineer, "HD-104", confirmed.ID); err != nil {
+			t.Fatalf("complete session: %v", err)
+		}
+	}
+	if repo.ticket.Status != TicketClosed || !assignedTo(repo.ticket, engineer.ID) || repo.writes != 1 || *repo.session != saved {
+		t.Fatalf("unexpected completion state: ticket %#v, session %#v, writes %d", repo.ticket, repo.session, repo.writes)
+	}
+}
+
 func TestSessionResult(t *testing.T) {
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	end := start.Add(30 * time.Minute)
@@ -191,4 +216,13 @@ func (f *lockedSupportFixture) Cancel(_ int64, at time.Time, engineerID string) 
 	f.session.CancelledAt = &at
 	f.session.CancelledByEngineerID = &engineerID
 	return *f.session, nil
+}
+
+func (f *lockedSupportFixture) Complete(engineerID string) error {
+	if !assignedTo(f.ticket, engineerID) {
+		return ErrForbidden
+	}
+	f.writes++
+	f.ticket.Status = TicketClosed
+	return nil
 }

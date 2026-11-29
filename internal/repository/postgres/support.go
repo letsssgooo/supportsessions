@@ -163,6 +163,20 @@ WHERE id = $1 AND assigned_engineer_id = $2 AND status <> 'CLOSED' AND deleted_a
 	return session, nil
 }
 
+func (w sessionWriter) Complete(engineerID string) error {
+	const query = `UPDATE tickets
+SET status = 'CLOSED'
+WHERE id = $1 AND assigned_engineer_id = $2 AND status = 'IN_PROGRESS' AND deleted_at IS NULL`
+	result, err := w.tx.Exec(w.ctx, query, w.ticketID, engineerID)
+	if err != nil {
+		return fmt.Errorf("close completed ticket: %w", err)
+	}
+	if result.RowsAffected() != 1 {
+		return service.ErrForbidden
+	}
+	return nil
+}
+
 func scanSupportSession(row pgx.Row) (*service.SupportSession, error) {
 	session, err := scanSession(row)
 	if errors.Is(err, pgx.ErrNoRows) {

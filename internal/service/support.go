@@ -11,11 +11,12 @@ type ConflictError string
 func (e ConflictError) Error() string { return string(e) }
 
 const (
-	ErrTicketUnavailable  ConflictError = "Заявка уже недоступна в общей очереди"
-	ErrTicketClosed       ConflictError = "Заявка закрыта"
-	ErrSessionUnconfirmed ConflictError = "Сеанс еще не подтвержден"
-	ErrSessionExpired     ConflictError = "Согласованное время закончилось"
-	ErrSessionCancelled   ConflictError = "Сеанс отменен"
+	ErrTicketUnavailable   ConflictError = "Заявка уже недоступна в общей очереди"
+	ErrTicketClosed        ConflictError = "Заявка закрыта"
+	ErrTicketNotInProgress ConflictError = "Заявка должна быть в работе"
+	ErrSessionUnconfirmed  ConflictError = "Сеанс еще не подтвержден"
+	ErrSessionExpired      ConflictError = "Согласованное время закончилось"
+	ErrSessionCancelled    ConflictError = "Сеанс отменен"
 )
 
 type SupportSession struct {
@@ -50,6 +51,7 @@ type SupportTicket struct {
 	Result          *SessionResult
 	CanConfirm      bool
 	CanCancel       bool
+	CanComplete     bool
 	ActionExpiresIn time.Duration
 }
 
@@ -57,6 +59,7 @@ type SupportTicket struct {
 type SessionWriter interface {
 	Confirm(session SupportSession) (SupportSession, error)
 	Cancel(id int64, at time.Time, engineerID string) (SupportSession, error)
+	Complete(engineerID string) error
 }
 
 type SupportRepository interface {
@@ -113,10 +116,11 @@ func (s *Support) EngineerDetail(ctx context.Context, user User, number string) 
 	now := s.now()
 	open := ticket.Status != TicketClosed
 	detail := SupportTicket{
-		Ticket:     ticket,
-		Session:    session,
-		CanConfirm: open && session == nil && now.Before(ticket.ProposedEnd),
-		CanCancel:  open && session != nil && now.Before(session.End),
+		Ticket:      ticket,
+		Session:     session,
+		CanConfirm:  open && session == nil && now.Before(ticket.ProposedEnd),
+		CanCancel:   open && session != nil && now.Before(session.End),
+		CanComplete: ticket.Status == TicketInProgress && session != nil,
 	}
 	if detail.CanConfirm {
 		detail.ActionExpiresIn = ticket.ProposedEnd.Sub(now)
@@ -203,6 +207,32 @@ func (s *Support) Cancel(ctx context.Context, user User, number string, sessionI
 		return writer.Cancel(session.ID, now, user.ID)
 	})
 	return session, hideMissingTicket(err)
+}
+
+func (s *Support) Complete(ctx context.Context, user User, number string, sessionID int64) error {
+	id, err := engineerTicketID(user, number)
+	if err != nil {
+		return err
+	}
+	if sessionID < 1 {
+		return ErrForbidden
+	}
+	_, err = s.repo.WithLockedSession(ctx, id, sessionID, func(ticket Ticket, session *SupportSession, writer SessionWriter) (SupportSession, error) {
+		if session == nil || !assignedTo(ticket, user.ID) || session.ConfirmedByEngineerID != user.ID {
+			return SupportSession{}, ErrForbidden
+		}
+		if session.CancelledAt != nil {
+			return SupportSession{}, ErrSessionCancelled
+		}
+		if ticket.Status == TicketClosed {
+			return *session, nil
+		}
+		if ticket.Status != TicketInProgress {
+			return SupportSession{}, ErrTicketNotInProgress
+		}
+		return *session, writer.Complete(user.ID)
+	})
+	return hideMissingTicket(err)
 }
 
 func sessionResult(ticket Ticket, session *SupportSession, now time.Time) SessionResult {

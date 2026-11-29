@@ -59,13 +59,14 @@ type ticketDetail struct {
 	SessionResult     *sessionResultResponse `json:"sessionResult"`
 	CanConfirm        bool                   `json:"canConfirm"`
 	CanCancel         bool                   `json:"canCancel"`
+	CanComplete       bool                   `json:"canComplete"`
 	ActionExpiresInMs int64                  `json:"actionExpiresInMs,omitempty"`
 }
 
 func detailDTO(ticket service.SupportTicket) ticketDetail {
 	detail := ticketDetail{
 		ticketSummary: summaryDTO(ticket.Ticket), Description: ticket.Description, OwnerName: ticket.OwnerName,
-		CanConfirm: ticket.CanConfirm, CanCancel: ticket.CanCancel,
+		CanConfirm: ticket.CanConfirm, CanCancel: ticket.CanCancel, CanComplete: ticket.CanComplete,
 		ActionExpiresInMs: ceilMilliseconds(ticket.ActionExpiresIn),
 	}
 	if ticket.Session != nil {

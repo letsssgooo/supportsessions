@@ -38,6 +38,7 @@ func New(tickets *service.Tickets, sessions *service.Sessions, support *service.
 	mux.HandleFunc("POST /api/tickets/{ticketNumber}/session/confirm", h.withUser(h.confirmSession))
 	mux.HandleFunc("GET /api/tickets/{ticketNumber}/session/check", h.withUser(h.checkSession))
 	mux.HandleFunc("POST /api/tickets/{ticketNumber}/sessions/{sessionId}/cancel", h.withUser(h.cancelSession))
+	mux.HandleFunc("POST /api/tickets/{ticketNumber}/sessions/{sessionId}/complete", h.withUser(h.completeSession))
 
 	originProtection := http.NewCrossOriginProtection()
 	originProtection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
