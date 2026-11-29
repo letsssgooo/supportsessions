@@ -29,9 +29,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .site-header { background: var(--paper); border-bottom: 1px solid var(--border); }
 .site-header-inner, .workspace { width: min(1152px, 100% - 64px); margin-inline: auto; }
 .site-header-inner { min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.brand-group, .brand { display: flex; align-items: center; }
-.brand-group { gap: 21px; }
-.brand { gap: 10px; text-decoration: none; font-size: 1rem; font-weight: 750; letter-spacing: -.02em; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-size: 1rem; font-weight: 750; letter-spacing: -.02em; white-space: nowrap; }
 .brand-icon {
   display: grid;
   place-items: center;
@@ -42,7 +40,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 .brand-icon span { position: relative; width: 15px; height: 12px; border: 1.5px solid #fff; border-radius: 2px; }
 .brand-icon span::after { content: ''; position: absolute; width: 6px; height: 3px; border: solid #fff; border-width: 0 0 1.5px 1.5px; top: 2.2px; left: 3px; transform: rotate(-44deg); }
-.demo-label { border-left: 1px solid var(--border); padding-inline-start: 21px; color: var(--muted); font-size: .79rem; white-space: nowrap; }
 .avatar {
   flex: 0 0 auto;
   width: 36px;
@@ -233,9 +230,7 @@ h2 { font-size: 1.07rem; font-weight: 700; letter-spacing: -.025em; }
 @media (max-width: 700px) {
   .site-header-inner, .workspace { width: calc(100% - 32px); }
   .site-header-inner { min-height: 64px; gap: 10px; }
-  .brand-group { gap: 4px; flex-direction: column; align-items: flex-start; }
   .brand-icon { width: 28px; height: 28px; border-radius: 7px; }
-  .demo-label { padding: 0 0 0 38px; border: 0; font-size: .7rem; }
   .profile-trigger { gap: 7px; }
   .profile-trigger .avatar { width: 30px; height: 30px; }
   .profile-trigger .profile-meta { font-size: .66rem; }

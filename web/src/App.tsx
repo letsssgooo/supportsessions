@@ -192,13 +192,10 @@ export function App() {
     <>
       <header className="site-header">
         <div className="site-header-inner">
-          <div className="brand-group">
-            <a className="brand" href="/" onClick={(event) => navigate(event, null)}>
-              <span className="brand-icon" aria-hidden="true"><span /></span>
-              <span>ИТ-поддержка</span>
-            </a>
-            {demoMode && <span className="demo-label">Учебный стенд</span>}
-          </div>
+          <a className="brand" href="/" onClick={(event) => navigate(event, null)}>
+            <span className="brand-icon" aria-hidden="true"><span /></span>
+            <span>ИТ-поддержка</span>
+          </a>
           {profile && demoMode && (
             <ProfileMenu
               profile={profile}
